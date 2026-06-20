@@ -220,15 +220,22 @@ export const useDroneStore = defineStore('drone', () => {
   }
 
   function applyPlan(label: 'A' | 'B') {
-    if (label === 'A' && planA.value) {
-      waypoints.value = [...waypointsA.value];
-      currentPlan.value = { ...planA.value };
-      selectedAlgorithm.value = algorithmA.value;
-    } else if (label === 'B' && planB.value) {
-      waypoints.value = [...waypointsB.value];
-      currentPlan.value = { ...planB.value };
-      selectedAlgorithm.value = algorithmB.value;
-    }
+    const srcWps = label === 'A' ? waypointsA.value : waypointsB.value;
+    const srcPlan = label === 'A' ? planA.value : planB.value;
+    const srcAlgo = label === 'A' ? algorithmA.value : algorithmB.value;
+
+    if (!srcPlan) return;
+
+    waypoints.value = [...srcWps];
+    currentPlan.value = { ...srcPlan };
+    selectedAlgorithm.value = srcAlgo;
+
+    comparisonMode.value = false;
+    waypointsA.value = [];
+    waypointsB.value = [];
+    planA.value = null;
+    planB.value = null;
+    comparisonResult.value = null;
   }
 
   function getLabels(): PlanLabel[] {
