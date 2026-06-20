@@ -12,6 +12,12 @@ let routeLayer: L.Polyline | null = null;
 let zoneLayer: L.LayerGroup | null = null;
 let droneMarker: L.CircleMarker | null = null;
 
+let routeLayerA: L.Polyline | null = null;
+let routeLayerB: L.Polyline | null = null;
+let waypointLayerA: L.LayerGroup | null = null;
+let waypointLayerB: L.LayerGroup | null = null;
+let legendControl: L.Control | null = null;
+
 const addMode = ref(false);
 
 function initMap() {
@@ -24,6 +30,8 @@ function initMap() {
 
   waypointLayer = L.layerGroup().addTo(map);
   zoneLayer = L.layerGroup().addTo(map);
+  waypointLayerA = L.layerGroup().addTo(map);
+  waypointLayerB = L.layerGroup().addTo(map);
 
   map.on('click', (e: L.LeafletMouseEvent) => {
     if (addMode.value) {
@@ -89,7 +97,6 @@ function drawRoute() {
 
   const latlngs = store.waypoints.map((w) => [w.lat, w.lng] as [number, number]);
 
-  // Check near obstacles for coloring
   let hasDanger = false;
   for (const wp of store.waypoints) {
     for (const zone of store.noFlyZones) {
@@ -106,6 +113,106 @@ function drawRoute() {
     opacity: 0.8,
     dashArray: hasDanger ? '8,4' : undefined,
   }).addTo(map);
+}
+
+function clearComparisonLayers() {
+  if (routeLayerA && map) { map.removeLayer(routeLayerA); routeLayerA = null; }
+  if (routeLayerB && map) { map.removeLayer(routeLayerB); routeLayerB = null; }
+  if (waypointLayerA) waypointLayerA.clearLayers();
+  if (waypointLayerB) waypointLayerB.clearLayers();
+  if (legendControl && map) { map.removeControl(legendControl); legendControl = null; }
+}
+
+function drawComparisonRoutes() {
+  clearComparisonLayers();
+  if (!map) return;
+  if (store.waypointsA.length < 2 && store.waypointsB.length < 2) return;
+
+  if (store.waypointsA.length >= 2) {
+    const latlngsA = store.waypointsA.map((w) => [w.lat, w.lng] as [number, number]);
+    routeLayerA = L.polyline(latlngsA, {
+      color: '#3b82f6',
+      weight: 4,
+      opacity: 0.85,
+    }).addTo(map);
+
+    store.waypointsA.forEach((wp, idx) => {
+      const marker = L.circleMarker([wp.lat, wp.lng], {
+        radius: 6,
+        color: '#1d4ed8',
+        fillColor: '#3b82f6',
+        fillOpacity: 0.9,
+        weight: 2,
+      });
+      marker.bindTooltip(`A${idx + 1}`, { permanent: true, direction: 'top', className: 'wp-tooltip-a' });
+      if (waypointLayerA) marker.addTo(waypointLayerA);
+    });
+  }
+
+  if (store.waypointsB.length >= 2) {
+    const latlngsB = store.waypointsB.map((w) => [w.lat, w.lng] as [number, number]);
+    routeLayerB = L.polyline(latlngsB, {
+      color: '#f97316',
+      weight: 4,
+      opacity: 0.85,
+      dashArray: '10,5',
+    }).addTo(map);
+
+    store.waypointsB.forEach((wp, idx) => {
+      const marker = L.circleMarker([wp.lat, wp.lng], {
+        radius: 6,
+        color: '#c2410c',
+        fillColor: '#f97316',
+        fillOpacity: 0.9,
+        weight: 2,
+      });
+      marker.bindTooltip(`B${idx + 1}`, { permanent: true, direction: 'bottom', className: 'wp-tooltip-b' });
+      if (waypointLayerB) marker.addTo(waypointLayerB);
+    });
+  }
+
+  addLegend();
+}
+
+function addLegend() {
+  if (!map || legendControl) return;
+  const Legend = L.Control.extend({
+    onAdd: () => {
+      const div = L.DomUtil.create('div', 'info legend');
+      div.style.backgroundColor = 'rgba(15,23,42,0.95)';
+      div.style.padding = '8px 12px';
+      div.style.borderRadius = '6px';
+      div.style.border = '1px solid #334155';
+      div.style.fontSize = '11px';
+      div.style.color = '#e2e8f0';
+      div.innerHTML = `
+        <div style="font-weight:bold;margin-bottom:4px">📊 航线对比图例</div>
+        <div style="display:flex;align-items:center;gap:6px;margin:2px 0">
+          <div style="width:20px;height:3px;background:#3b82f6"></div>
+          <span>方案 A (${store.algorithmA === 'astar' ? 'A*' : 'RRT'})</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;margin:2px 0">
+          <div style="width:20px;height:3px;background:#f97316;border-top:2px dashed #f97316"></div>
+          <span>方案 B (${store.algorithmB === 'astar' ? 'A*' : 'RRT'})</span>
+        </div>
+      `;
+      return div;
+    },
+  });
+  legendControl = new Legend({ position: 'bottomleft' });
+  legendControl.addTo(map);
+}
+
+function redrawAll() {
+  if (store.comparisonMode) {
+    if (routeLayer && map) { map.removeLayer(routeLayer); routeLayer = null; }
+    if (waypointLayer) waypointLayer.clearLayers();
+    drawComparisonRoutes();
+  } else {
+    clearComparisonLayers();
+    drawWaypoints();
+    drawRoute();
+  }
 }
 
 function drawSimDrone() {
@@ -132,9 +239,20 @@ function drawSimDrone() {
   }
 }
 
-watch(() => store.waypoints.length, () => {
-  drawWaypoints();
-  drawRoute();
+watch([() => store.waypoints.length, () => store.comparisonMode], () => {
+  redrawAll();
+});
+
+watch([() => store.waypointsA.length, () => store.waypointsB.length], () => {
+  if (store.comparisonMode) {
+    drawComparisonRoutes();
+  }
+});
+
+watch([() => store.algorithmA, () => store.algorithmB], () => {
+  if (store.comparisonMode && (store.waypointsA.length > 0 || store.waypointsB.length > 0)) {
+    drawComparisonRoutes();
+  }
 });
 
 watch(() => store.noFlyZones.length, drawNoFlyZones);
@@ -161,6 +279,13 @@ function handlePlanRoute() {
   const last = store.waypoints[store.waypoints.length - 1];
   store.planRoute([first.lat, first.lng], [last.lat, last.lng]);
 }
+
+function handleCompareRoutes() {
+  if (store.waypoints.length < 2) return;
+  const first = store.waypoints[0];
+  const last = store.waypoints[store.waypoints.length - 1];
+  store.planBothRoutes([first.lat, first.lng], [last.lat, last.lng]);
+}
 </script>
 
 <template>
@@ -175,10 +300,27 @@ function handlePlanRoute() {
         {{ addMode ? '✦ 添加模式' : '○ 点击添加' }}
       </button>
       <button
+        v-if="!store.comparisonMode"
         @click="handlePlanRoute"
-        class="px-3 py-1 rounded text-xs font-medium bg-green-700 text-white shadow hover:opacity-90 transition"
+        :disabled="store.waypoints.length < 2"
+        class="px-3 py-1 rounded text-xs font-medium bg-green-700 text-white shadow hover:opacity-90 disabled:opacity-40 transition"
       >
         规划航线
+      </button>
+      <button
+        v-if="store.comparisonMode"
+        @click="handleCompareRoutes"
+        :disabled="store.waypoints.length < 2"
+        class="px-3 py-1 rounded text-xs font-medium bg-purple-700 text-white shadow hover:opacity-90 disabled:opacity-40 transition"
+      >
+        📊 生成对比
+      </button>
+      <button
+        v-if="store.comparisonMode"
+        @click="store.clearComparison()"
+        class="px-3 py-1 rounded text-xs font-medium bg-yellow-700 text-white shadow hover:opacity-90 transition"
+      >
+        清除对比
       </button>
       <button
         @click="store.clearRoute()"
@@ -198,5 +340,23 @@ function handlePlanRoute() {
   font-size: 10px;
   padding: 1px 4px;
   border-radius: 4px;
+}
+:deep(.wp-tooltip-a) {
+  background: rgba(30, 58, 138, 0.95);
+  color: #bfdbfe;
+  border: 1px solid #3b82f6;
+  font-size: 10px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-weight: 600;
+}
+:deep(.wp-tooltip-b) {
+  background: rgba(154, 52, 18, 0.95);
+  color: #fed7aa;
+  border: 1px solid #f97316;
+  font-size: 10px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-weight: 600;
 }
 </style>

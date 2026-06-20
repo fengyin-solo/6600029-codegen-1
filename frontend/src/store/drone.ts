@@ -1,6 +1,15 @@
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
-import type { Waypoint, NoFlyZone, TerrainPoint, FlightPlan, DroneConfig } from '../types';
+import type {
+  Waypoint,
+  NoFlyZone,
+  TerrainPoint,
+  FlightPlan,
+  DroneConfig,
+  ComparisonResult,
+  PlanLabel,
+  TerrainProfilePoint,
+} from '../types';
 import {
   aStarPathfind,
   rrtPathfind,
@@ -10,6 +19,7 @@ import {
   exportKML,
   mockNoFlyZones,
   mockTerrainData,
+  haversine,
 } from '../utils/pathfinding';
 
 export const useDroneStore = defineStore('drone', () => {
@@ -21,6 +31,16 @@ export const useDroneStore = defineStore('drone', () => {
   const isSimulating = ref(false);
   const simProgress = ref(0);
   const mapCenter = ref<[number, number]>([39.9, 116.4]);
+
+  // ─── Comparison mode state ────────────────────────────────────────────────
+  const comparisonMode = ref(false);
+  const waypointsA = ref<Waypoint[]>([]);
+  const waypointsB = ref<Waypoint[]>([]);
+  const planA = ref<FlightPlan | null>(null);
+  const planB = ref<FlightPlan | null>(null);
+  const algorithmA = ref<'astar' | 'rrt'>('astar');
+  const algorithmB = ref<'astar' | 'rrt'>('rrt');
+  const comparisonResult = ref<ComparisonResult | null>(null);
 
   const droneConfig = ref<DroneConfig>({
     maxAltitude: 500,
@@ -108,6 +128,116 @@ export const useDroneStore = defineStore('drone', () => {
     return exportKML(currentPlan.value);
   }
 
+  // ─── Comparison Methods ───────────────────────────────────────────────────
+  function toggleComparisonMode() {
+    comparisonMode.value = !comparisonMode.value;
+    if (!comparisonMode.value) {
+      waypointsA.value = [];
+      waypointsB.value = [];
+      planA.value = null;
+      planB.value = null;
+      comparisonResult.value = null;
+    }
+  }
+
+  function runAlgorithm(
+    algo: 'astar' | 'rrt',
+    start: [number, number],
+    goal: [number, number]
+  ): Waypoint[] {
+    const bounds = { minLat: 39.85, maxLat: 39.95, minLng: 116.35, maxLng: 116.45 };
+    let raw: Waypoint[];
+    if (algo === 'astar') {
+      raw = aStarPathfind(start, goal, 30, noFlyZones.value, bounds);
+    } else {
+      raw = rrtPathfind(start, goal, noFlyZones.value);
+    }
+    return smoothPath(raw);
+  }
+
+  function buildPlan(wps: Waypoint[], algo: 'astar' | 'rrt', label: string): FlightPlan {
+    const stats = calculateFlightStats(wps, droneConfig.value);
+    return {
+      id: `plan-${label}-${Date.now()}`,
+      name: `方案 ${label} (${algo === 'astar' ? 'A*' : 'RRT'})`,
+      waypoints: [...wps],
+      totalDistance: stats.totalDistance,
+      estimatedTime: stats.estimatedTime,
+      batteryUsage: stats.batteryUsage,
+    };
+  }
+
+  function calcDetourScore(wps: Waypoint[]): number {
+    if (wps.length < 2) return 0;
+    const start = wps[0];
+    const end = wps[wps.length - 1];
+    const directDist = haversine(start.lat, start.lng, end.lat, end.lng);
+    let actualDist = 0;
+    for (let i = 1; i < wps.length; i++) {
+      actualDist += haversine(wps[i - 1].lat, wps[i - 1].lng, wps[i].lat, wps[i].lng);
+    }
+    return directDist > 0 ? actualDist / directDist : 1;
+  }
+
+  function planBothRoutes(start: [number, number], goal: [number, number]) {
+    waypointsA.value = runAlgorithm(algorithmA.value, start, goal);
+    waypointsB.value = runAlgorithm(algorithmB.value, start, goal);
+    planA.value = buildPlan(waypointsA.value, algorithmA.value, 'A');
+    planB.value = buildPlan(waypointsB.value, algorithmB.value, 'B');
+
+    const distDiff = planB.value.totalDistance - planA.value.totalDistance;
+    const timeDiff = planB.value.estimatedTime - planA.value.estimatedTime;
+    const battDiff = planB.value.batteryUsage - planA.value.batteryUsage;
+    const scoreA = calcDetourScore(waypointsA.value);
+    const scoreB = calcDetourScore(waypointsB.value);
+    const wpDiff = waypointsB.value.length - waypointsA.value.length;
+
+    let winner: 'A' | 'B' | 'tie' = 'tie';
+    const aScore = (planA.value.totalDistance * 0.4) + (planA.value.estimatedTime * 0.3) + (planA.value.batteryUsage * 0.3);
+    const bScore = (planB.value.totalDistance * 0.4) + (planB.value.estimatedTime * 0.3) + (planB.value.batteryUsage * 0.3);
+    if (aScore < bScore) winner = 'A';
+    else if (bScore < aScore) winner = 'B';
+
+    comparisonResult.value = {
+      planA: planA.value,
+      planB: planB.value,
+      distanceDiff: distDiff,
+      timeDiff: timeDiff,
+      batteryDiff: battDiff,
+      detourScoreA: scoreA,
+      detourScoreB: scoreB,
+      waypointCountDiff: wpDiff,
+      winner,
+    };
+  }
+
+  function clearComparison() {
+    waypointsA.value = [];
+    waypointsB.value = [];
+    planA.value = null;
+    planB.value = null;
+    comparisonResult.value = null;
+  }
+
+  function applyPlan(label: 'A' | 'B') {
+    if (label === 'A' && planA.value) {
+      waypoints.value = [...waypointsA.value];
+      currentPlan.value = { ...planA.value };
+      selectedAlgorithm.value = algorithmA.value;
+    } else if (label === 'B' && planB.value) {
+      waypoints.value = [...waypointsB.value];
+      currentPlan.value = { ...planB.value };
+      selectedAlgorithm.value = algorithmB.value;
+    }
+  }
+
+  function getLabels(): PlanLabel[] {
+    return [
+      { id: 'A', name: '方案 A', algorithm: algorithmA.value, color: '#3b82f6' },
+      { id: 'B', name: '方案 B', algorithm: algorithmB.value, color: '#f97316' },
+    ];
+  }
+
   // ─── Computed ─────────────────────────────────────────────────────────────
   const totalDistance = computed(() => {
     if (!currentPlan.value) return 0;
@@ -146,6 +276,39 @@ export const useDroneStore = defineStore('drone', () => {
     });
   });
 
+  // ─── Comparison computed ──────────────────────────────────────────────────
+  const terrainProfileA = computed<TerrainProfilePoint[]>(() => {
+    if (waypointsA.value.length < 2) return [];
+    return waypointsA.value.map((wp) => {
+      let nearestElev = 0;
+      let minDist = Infinity;
+      for (const tp of terrainData.value) {
+        const d = (tp.lat - wp.lat) ** 2 + (tp.lng - wp.lng) ** 2;
+        if (d < minDist) {
+          minDist = d;
+          nearestElev = tp.elevation;
+        }
+      }
+      return { lat: wp.lat, lng: wp.lng, altitude: wp.altitude, terrainElevation: nearestElev };
+    });
+  });
+
+  const terrainProfileB = computed<TerrainProfilePoint[]>(() => {
+    if (waypointsB.value.length < 2) return [];
+    return waypointsB.value.map((wp) => {
+      let nearestElev = 0;
+      let minDist = Infinity;
+      for (const tp of terrainData.value) {
+        const d = (tp.lat - wp.lat) ** 2 + (tp.lng - wp.lng) ** 2;
+        if (d < minDist) {
+          minDist = d;
+          nearestElev = tp.elevation;
+        }
+      }
+      return { lat: wp.lat, lng: wp.lng, altitude: wp.altitude, terrainElevation: nearestElev };
+    });
+  });
+
   return {
     waypoints,
     noFlyZones,
@@ -160,6 +323,16 @@ export const useDroneStore = defineStore('drone', () => {
     estimatedTime,
     batteryPercent,
     terrainProfile,
+    comparisonMode,
+    waypointsA,
+    waypointsB,
+    planA,
+    planB,
+    algorithmA,
+    algorithmB,
+    comparisonResult,
+    terrainProfileA,
+    terrainProfileB,
     addWaypoint,
     removeWaypoint,
     updateWaypoint,
@@ -169,5 +342,10 @@ export const useDroneStore = defineStore('drone', () => {
     loadMockData,
     exportPlan,
     updatePlan,
+    toggleComparisonMode,
+    planBothRoutes,
+    clearComparison,
+    applyPlan,
+    getLabels,
   };
 });

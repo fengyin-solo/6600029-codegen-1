@@ -37,3 +37,29 @@ export interface DroneConfig {
   consumptionRate: number;  // mAh/min
   safeDistance: number;     // meters from obstacles
 }
+
+export interface PlanLabel {
+  id: 'A' | 'B';
+  name: string;
+  algorithm: 'astar' | 'rrt';
+  color: string;
+}
+
+export interface ComparisonResult {
+  planA: FlightPlan;
+  planB: FlightPlan;
+  distanceDiff: number;
+  timeDiff: number;
+  batteryDiff: number;
+  detourScoreA: number;
+  detourScoreB: number;
+  waypointCountDiff: number;
+  winner: 'A' | 'B' | 'tie';
+}
+
+export interface TerrainProfilePoint {
+  lat: number;
+  lng: number;
+  altitude: number;
+  terrainElevation: number;
+}
